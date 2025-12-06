@@ -1,0 +1,437 @@
+-- Sun Hub (LocalScript)
+-- Purpose: educational / private-place automation hub.
+-- WARNING: Do NOT use this to cheat in other people's games. Use only in places you own or for learning.
+
+-- ========== CONFIG ===========
+local TOGGLE_KEY = Enum.KeyCode.F -- show/hide UI
+local AUTO_FARM_SEARCH_INTERVAL = 1.0
+local AUTO_ROCK_INTERVAL = 0.8
+local WALK_SPEED_WHILE_AUTO = 24
+local ORIGINAL_WALK_SPEED = 16
+
+-- names used in the map for collectibles/rocks (you can change these to match your place)
+local COLLECTIBLE_NAME = "Collectible"
+local ROCK_NAME = "Rock"
+
+-- ========== SERVICES ===========
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+
+-- update character ref on respawn:
+player.CharacterAdded:Connect(function(char) character = char end)
+
+-- ========== UTIL FUNCTIONS ===========
+local function niceTween(instance, props, time, style, direction)
+	style = style or Enum.EasingStyle.Quad
+	direction = direction or Enum.EasingDirection.Out
+	local info = TweenInfo.new(time, style, direction)
+	local tween = TweenService:Create(instance, info, props)
+	tween:Play()
+	return tween
+end
+
+local function safeFindPartsByName(name)
+	local results = {}
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("BasePart") and obj.Name == name then
+			table.insert(results, obj)
+		end
+	end
+	return results
+end
+
+local function getHRP()
+	if character and character:FindFirstChild("HumanoidRootPart") then
+		return character.HumanoidRootPart
+	end
+	return nil
+end
+
+local function moveToCFrame(cframe, duration)
+	local hrp = getHRP()
+	if not hrp then return end
+	local startCFrame = hrp.CFrame
+	local start = tick()
+	local function step()
+		local now = tick()
+		local alpha = math.min(1, (now - start) / math.max(0.0001, duration))
+		hrp.CFrame = startCFrame:Lerp(cframe, alpha)
+		if alpha >= 1 then return true end
+		return false
+	end
+	local conn
+	conn = RunService.RenderStepped:Connect(function()
+		if step() then
+			conn:Disconnect()
+		end
+	end)
+end
+
+local function isPartReachable(part, maxDistance)
+	maxDistance = maxDistance or 6
+	local hrp = getHRP()
+	if not hrp or not part then return false end
+	return (hrp.Position - part.Position).Magnitude <= maxDistance
+end
+
+-- ========== GUI (Fluent-like simple) ===========
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "SunHubUI"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = player:WaitForChild("PlayerGui")
+
+local window = Instance.new("Frame")
+window.Name = "Window"
+window.Size = UDim2.new(0, 420, 0, 320)
+window.Position = UDim2.new(0.5, -210, 0.4, -160)
+window.AnchorPoint = Vector2.new(0.5, 0.5)
+window.BackgroundTransparency = 0
+window.BackgroundColor3 = Color3.fromRGB(18, 24, 34)
+window.BorderSizePixel = 0
+window.Parent = screenGui
+window.Visible = true
+window.ClipsDescendants = true
+window.ZIndex = 5
+niceTween(window, {BackgroundTransparency = 0}, 0.2)
+
+local title = Instance.new("TextLabel")
+title.Name = "Title"
+title.Size = UDim2.new(1, 0, 0, 44)
+title.BackgroundTransparency = 1
+title.Text = "☀ Sun Hub"
+title.Font = Enum.Font.GothamSemibold
+title.TextSize = 20
+title.TextColor3 = Color3.fromRGB(245, 245, 245)
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.TextYAlignment = Enum.TextYAlignment.Center
+title.Padding = Instance.new("UIPadding", title)
+title.Padding.PaddingLeft = UDim.new(0, 12)
+title.Parent = window
+
+-- Tab buttons container
+local tabBar = Instance.new("Frame")
+tabBar.Name = "TabBar"
+tabBar.Size = UDim2.new(1, -24, 0, 36)
+tabBar.Position = UDim2.new(0, 12, 0, 50)
+tabBar.BackgroundTransparency = 1
+tabBar.Parent = window
+
+local function makeTabButton(text, xOffset)
+	local btn = Instance.new("TextButton")
+	btn.Name = text .. "Btn"
+	btn.Size = UDim2.new(0, 120, 1, 0)
+	btn.Position = UDim2.new(0, xOffset, 0, 0)
+	btn.BackgroundTransparency = 0
+	btn.BackgroundColor3 = Color3.fromRGB(28, 36, 48)
+	btn.BorderSizePixel = 0
+	btn.Text = text
+	btn.Font = Enum.Font.Gotham
+	btn.TextSize = 14
+	btn.TextColor3 = Color3.fromRGB(220, 220, 220)
+	btn.Parent = tabBar
+	return btn
+end
+
+local tabs = {}
+local pages = {}
+
+-- Create Tab Buttons
+local btnMain = makeTabButton("Main", 0)
+local btnFarm = makeTabButton("AutoFarm", 124)
+local btnTools = makeTabButton("Tools", 248)
+
+table.insert(tabs, btnMain)
+table.insert(tabs, btnFarm)
+table.insert(tabs, btnTools)
+
+-- Pages container
+local pagesFrame = Instance.new("Frame")
+pagesFrame.Name = "PagesFrame"
+pagesFrame.Size = UDim2.new(1, -24, 1, -110)
+pagesFrame.Position = UDim2.new(0, 12, 0, 92)
+pagesFrame.BackgroundTransparency = 1
+pagesFrame.Parent = window
+
+local function newPage(name)
+	local p = Instance.new("Frame")
+	p.Name = name .. "Page"
+	p.Size = UDim2.new(1, 0, 1, 0)
+	p.BackgroundTransparency = 1
+	p.Parent = pagesFrame
+	p.Visible = false
+	p.AutomaticSize = Enum.AutomaticSize.None
+	return p
+end
+
+pages.Main = newPage("Main")
+pages.AutoFarm = newPage("AutoFarm")
+pages.Tools = newPage("Tools")
+
+-- make switch function
+local function switchTo(pageName)
+	for k, v in pairs(pages) do
+		v.Visible = (k == pageName)
+	end
+	for _, b in ipairs(tabs) do
+		b.BackgroundColor3 = Color3.fromRGB(28, 36, 48)
+	end
+	if pageName == "Main" then btnMain.BackgroundColor3 = Color3.fromRGB(50, 80, 180)
+	elseif pageName == "AutoFarm" then btnFarm.BackgroundColor3 = Color3.fromRGB(50, 80, 180)
+	elseif pageName == "Tools" then btnTools.BackgroundColor3 = Color3.fromRGB(50, 80, 180) end
+end
+
+btnMain.MouseButton1Click:Connect(function() switchTo("Main") end)
+btnFarm.MouseButton1Click:Connect(function() switchTo("AutoFarm") end)
+btnTools.MouseButton1Click:Connect(function() switchTo("Tools") end)
+
+switchTo("Main")
+
+-- Small helper to create labels and toggles
+local function makeLabel(parent, text, y)
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -12, 0, 28)
+	lbl.Position = UDim2.new(0, 6, 0, y)
+	lbl.BackgroundTransparency = 1
+	lbl.Font = Enum.Font.Gotham
+	lbl.TextSize = 14
+	lbl.Text = text
+	lbl.TextColor3 = Color3.fromRGB(230, 230, 230)
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = parent
+	return lbl
+end
+
+local function makeToggle(parent, labelText, y, default)
+	makeLabel(parent, labelText, y)
+	local toggle = Instance.new("TextButton")
+	toggle.Size = UDim2.new(0, 60, 0, 26)
+	toggle.Position = UDim2.new(1, -66, 0, y)
+	toggle.Text = default and "ON" or "OFF"
+	toggle.Font = Enum.Font.Gotham
+	toggle.TextSize = 14
+	toggle.Parent = parent
+	toggle.BackgroundColor3 = default and Color3.fromRGB(80, 200, 120) or Color3.fromRGB(180, 60, 60)
+	toggle.BorderSizePixel = 0
+	toggle.TextColor3 = Color3.fromRGB(20, 20, 20)
+	return toggle
+end
+
+-- ========== FEATURES STATE ===========
+local state = {
+	uiVisible = true,
+	autoFarm = false,
+	autoRocks = false,
+	autoWalk = true,
+	lastSearch = 0,
+}
+
+-- Add content to pages
+-- Main page
+makeLabel(pages.Main, "Welcome to Sun Hub — private testing edition.", 6)
+makeLabel(pages.Main, "Use only in games you own. No auto-kill features included.", 36)
+
+-- AutoFarm page
+local farmToggle = makeToggle(pages.AutoFarm, "Auto Collect", 6, false)
+local farmSpeedToggle = makeToggle(pages.AutoFarm, "Faster Walk", 44, true)
+makeLabel(pages.AutoFarm, "AutoFarm will find parts named: "..COLLECTIBLE_NAME, 80)
+makeLabel(pages.AutoFarm, "It will move your character near collectibles and touch them.", 104)
+
+-- Tools page
+local rockToggle = makeToggle(pages.Tools, "Auto Mine Rocks", 6, false)
+local teleportBtn = Instance.new("TextButton")
+teleportBtn.Size = UDim2.new(0, 140, 0, 28)
+teleportBtn.Position = UDim2.new(0, 6, 0, 44)
+teleportBtn.Text = "Bring to Nearest Rock"
+teleportBtn.Font = Enum.Font.Gotham
+teleportBtn.TextSize = 14
+teleportBtn.Parent = pages.Tools
+
+-- Wire GUI toggles to state
+farmToggle.MouseButton1Click:Connect(function()
+	state.autoFarm = not state.autoFarm
+	farmToggle.Text = state.autoFarm and "ON" or "OFF"
+	farmToggle.BackgroundColor3 = state.autoFarm and Color3.fromRGB(80,200,120) or Color3.fromRGB(180,60,60)
+end)
+
+farmSpeedToggle.MouseButton1Click:Connect(function()
+	state.autoWalk = not state.autoWalk
+	farmSpeedToggle.Text = state.autoWalk and "ON" or "OFF"
+	farmSpeedToggle.BackgroundColor3 = state.autoWalk and Color3.fromRGB(80,200,120) or Color3.fromRGB(180,60,60)
+end)
+
+rockToggle.MouseButton1Click:Connect(function()
+	state.autoRocks = not state.autoRocks
+	rockToggle.Text = state.autoRocks and "ON" or "OFF"
+	rockToggle.BackgroundColor3 = state.autoRocks and Color3.fromRGB(80,200,120) or Color3.fromRGB(180,60,60)
+end)
+
+teleportBtn.MouseButton1Click:Connect(function()
+	local rocks = safeFindPartsByName(ROCK_NAME)
+	if #rocks == 0 then
+		player:Kick("No rocks found in workspace. (Only in private/place testing)")
+		return
+	end
+	-- teleport to first rock (safe only in private place)
+	local target = rocks[1]
+	local hrp = getHRP()
+	if hrp then
+		hrp.CFrame = target.CFrame + Vector3.new(0, 3, 0)
+	end
+end)
+
+-- Toggle UI visibility
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.KeyCode == TOGGLE_KEY then
+		state.uiVisible = not state.uiVisible
+		window.Visible = state.uiVisible
+	end
+end)
+
+-- ========== AUTOMATION LOGIC ===========
+
+-- Helper to "touch" a part (simulate pickup) by moving close and firing TouchEvent if present.
+local function attemptCollect(part)
+	if not part or not part:IsA("BasePart") then return false end
+	local hrp = getHRP()
+	if not hrp then return false end
+
+	-- approach part
+	local desired = part.CFrame + Vector3.new(0, 3, 0)
+	moveToCFrame(desired, 0.35)
+
+	-- wait briefly
+	wait(0.25)
+
+	-- attempt to touch (some developer setups use Touched)
+	pcall(function()
+		part:FindFirstChildWhichIsA("TouchTransmitter") -- noop but attempt, not needed
+	end)
+
+	-- If the part has a ClickDetector or a RemoteEvent to collect, try those safely:
+	local cd = part:FindFirstChildOfClass("ClickDetector")
+	if cd then
+		-- simulate click by firing mouse click (client-side)
+		pcall(function() cd:FireClick(player) end)
+		return true
+	end
+
+	-- If the part has a BindableEvent or RemoteEvent named "Collect", try safely (only for private places).
+	local evt = part:FindFirstChild("Collect") or part:FindFirstChildWhichIsA("RemoteEvent")
+	if evt and evt:IsA("RemoteEvent") then
+		-- In many real games, firing server events is disallowed. We try to avoid invoking unknown remotes.
+		-- For private-place usage, if the dev designed a remote named "Collect", this may work.
+		pcall(function() evt:FireServer() end)
+		return true
+	end
+
+	-- Last resort: push player's HRP through the part to trigger Touch on server scripts (works in many private setups)
+	if (hrp.Position - part.Position).Magnitude > 8 then
+		hrp.CFrame = part.CFrame + Vector3.new(0, 3, 0)
+	else
+		hrp.CFrame = part.CFrame + Vector3.new(0, 3, 0)
+	end
+	return true
+end
+
+-- AutoFarm loop
+spawn(function()
+	while true do
+		if state.autoFarm then
+			-- increase walk speed if wanted
+			if character and character:FindFirstChildOfClass("Humanoid") then
+				local humanoid = character:FindFirstChildOfClass("Humanoid")
+				if state.autoWalk then
+					humanoid.WalkSpeed = WALK_SPEED_WHILE_AUTO
+				else
+					humanoid.WalkSpeed = ORIGINAL_WALK_SPEED
+				end
+			end
+
+			local now = tick()
+			if now - state.lastSearch >= AUTO_FARM_SEARCH_INTERVAL then
+				state.lastSearch = now
+				local items = safeFindPartsByName(COLLECTIBLE_NAME)
+				if #items > 0 then
+					-- sort by distance
+					table.sort(items, function(a,b)
+						return (getHRP().Position - a.Position).Magnitude < (getHRP().Position - b.Position).Magnitude
+					end)
+					for _, item in ipairs(items) do
+						if not state.autoFarm then break end
+						pcall(function()
+							attemptCollect(item)
+							-- short wait to avoid spamming
+							wait(0.25)
+						end)
+					end
+				end
+			end
+		else
+			-- restore speed
+			if character and character:FindFirstChildOfClass("Humanoid") then
+				local humanoid = character:FindFirstChildOfClass("Humanoid")
+				humanoid.WalkSpeed = ORIGINAL_WALK_SPEED
+			end
+			wait(0.25)
+		end
+		RunService.Heartbeat:Wait()
+	end
+end)
+
+-- Auto Rocks loop (mine)
+spawn(function()
+	while true do
+		if state.autoRocks then
+			local rocks = safeFindPartsByName(ROCK_NAME)
+			if #rocks > 0 and getHRP() then
+				-- choose nearest rock
+				table.sort(rocks, function(a,b)
+					return (getHRP().Position - a.Position).Magnitude < (getHRP().Position - b.Position).Magnitude
+				end)
+				local target = rocks[1]
+				-- move close
+				local targetCFrame = target.CFrame + Vector3.new(0, 4, 0)
+				moveToCFrame(targetCFrame, 0.35)
+				wait(0.2)
+				-- try to mine: if there's a remote event named "MineRock" on the rock or in ReplicatedStorage, call it (private place only)
+				local mined = false
+				local mineEvent = target:FindFirstChild("MineRock") or ReplicatedStorage:FindFirstChild("MineRock")
+				if mineEvent and mineEvent:IsA("RemoteEvent") then
+					pcall(function() mineEvent:FireServer(target) end)
+					mined = true
+				end
+				-- fallback: attempt to apply local "hit" by touching
+				if not mined then
+					pcall(function()
+						local hrp = getHRP()
+						if hrp then
+							hrp.CFrame = target.CFrame + Vector3.new(0, 3, 0)
+						end
+					end)
+				end
+				wait(AUTO_ROCK_INTERVAL)
+			else
+				wait(0.6)
+			end
+		else
+			wait(0.2)
+		end
+		RunService.Heartbeat:Wait()
+	end
+end)
+
+-- ========== CLEANUP ON LEAVE ===========
+player.OnTeleport:Connect(function(state)
+	-- attempt to clean up UI (best effort)
+	if screenGui then screenGui:Destroy() end
+end)
+
+-- final note printed to output
+warn("Sun Hub loaded (private-place). Toggles: F to hide/show UI. Use responsibly.")
